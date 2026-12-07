@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Card Finder</title>
+<style>
+  :root{--bg:#14121a;--panel:#1e1b27;--panel2:#272335;--text:#ece8f5;--muted:#9a93ad;--accent:#b583ff;--accent2:#7c4dff;--danger:#ff6b81;--ok:#5fd68a}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;padding:env(safe-area-inset-top) 12px 40px}
+  h1{font-size:18px;margin:14px 0 10px}
+  .bar{background:var(--panel);border-radius:14px;padding:12px;display:grid;gap:10px}
+  input,select,button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid #3a3550;border-radius:10px;padding:10px 12px;width:100%}
+  input::placeholder{color:var(--muted)}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  button{cursor:pointer;background:var(--accent2);border:0;font-weight:600}
+  button.sec{background:var(--panel2);border:1px solid #3a3550;font-weight:500}
+  button:disabled{opacity:.5}
+  label.chk{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:14px}
+  label.chk input{width:auto}
+  details{color:var(--muted)}
+  summary{cursor:pointer;padding:4px 0}
+  #status{margin:12px 2px;color:var(--muted);min-height:20px}
+  #status.err{color:var(--danger)}
+  .grid{display:grid;gap:12px}
+  .card{background:var(--panel);border-radius:14px;overflow:hidden;display:grid;grid-template-columns:96px 1fr}
+  .card img{width:96px;height:100%;min-height:128px;object-fit:cover;background:#000;display:block}
+  .body{padding:10px 12px;min-width:0}
+  .name{font-weight:700;font-size:16px;overflow-wrap:anywhere}
+  .by{color:var(--muted);font-size:13px}
+  .tag{color:#d9c8ff;font-size:13px;margin:4px 0}
+  .tags{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+  .tags span{background:var(--panel2);border-radius:20px;padding:2px 8px;font-size:12px;color:var(--muted);cursor:pointer}
+  .meta{color:var(--muted);font-size:12px}
+  .acts{display:flex;gap:8px;margin-top:8px}
+  .acts button{padding:7px 10px;font-size:13px;width:auto}
+  .desc{display:none;margin-top:8px;font-size:13px;color:#cfc9de;white-space:pre-wrap;max-height:260px;overflow:auto}
+  .pager{display:flex;gap:10px;margin:16px 0}
+  .note{font-size:12px;color:var(--muted);margin-top:6px}
+  @media(min-width:700px){.grid{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<h1>Card Finder <span style="color:var(--muted);font-weight:400;font-size:13px">· Chub.ai character cards → JSON</span></h1>
+
+<form class="bar" id="form">
+  <input id="q" type="search" placeholder="Search name, description, tags…" enterkeyhint="search" autocomplete="off">
+  <div class="row">
+    <select id="sort">
+      <option value="download_count">Most downloaded</option>
+      <option value="star_count">Most starred</option>
+      <option value="rating">Top rated</option>
+      <option value="created_at">Newest</option>
+      <option value="last_activity_at">Recently active</option>
+      <option value="trending_downloads">Trending</option>
+      <option value="n_tokens">Token count</option>
+      <option value="random">Random</option>
+    </select>
+    <select id="nsfwmode">
+      <option value="only">NSFW only</option>
+      <option value="both">NSFW + SFW</option>
+    </select>
+  </div>
+  <div class="row">
+    <input id="inc" placeholder="Must have tags (comma)">
+    <input id="exc" placeholder="Exclude tags (comma)">
+  </div>
+  <details>
+    <summary>More options</summary>
+    <div style="display:grid;gap:10px;margin-top:8px">
+      <div class="row">
+        <input id="mintok" type="number" inputmode="numeric" placeholder="Min tokens">
+        <input id="maxtok" type="number" inputmode="numeric" placeholder="Max tokens">
+      </div>
+      <select id="format">
+        <option value="v2">Download as: SillyTavern V2 JSON</option>
+        <option value="raw">Download as: Chub raw definition JSON</option>
+      </select>
+      <input id="proxy" placeholder="Optional CORS proxy prefix (only if requests fail)">
+      <label class="chk"><input type="checkbox" id="imgonly"> Only cards with images</label>
+      <div class="note">Cards with minor-coded tags or wording are always hidden. This can't be turned off.</div>
+    </div>
+  </details>
+  <button type="submit" id="go">Search</button>
+</form>
+
+<div id="status"></div>
+<div class="grid" id="results"></div>
+<div class="pager" id="pager" style="display:none">
+  <button class="sec" id="prev">← Prev</button>
+  <button class="sec" id="next">Next →</button>
+</div>
+
+<script>
+(() => {
+  const API = "https://api.chub.ai";
+  const GW  = "https://gateway.chub.ai";
+  const PER_PAGE = 24;
+  const $ = id => document.getElementById(id);
+  let page = 1, lastCount = 0, cache = new Map();
+
+  // Hard safety filter: hide anything minor-coded. Not user-configurable.
+  const BLOCK_TAGS = ["loli","lolicon","shota","shotacon","underage","child","children","kid","toddler","preteen","pre-teen","minor","cub","infant","baby","young girl","young boy","little girl","little boy","teen","teenager","schoolgirl","school girl","schoolboy","jailbait","pedo","pedophilia","kindergarten","elementary"];
+  const BLOCK_RE = /\b(loli(con)?|shota(con)?|underage|under-age|pre-?teen|toddler|infant|jailbait|pedo(phil\w*)?|child(ren)?|kid|little (girl|boy)|young (girl|boy)|minor|(?:[0-9]|1[0-7])[ -]?(?:y\/?o|yo|years?[ -]old))\b/i;
+
+  function isBlocked(n){
+    const tags = (n.topics || []).map(t => String(t).toLowerCase());
+    if (tags.some(t => BLOCK_TAGS.includes(t))) return true;
+    const text = [n.name, n.tagline, n.description].filter(Boolean).join(" ");
+    return BLOCK_RE.test(text);
+  }
+
+  const proxify = url => {
+    const p = $("proxy").value.trim();
+    return p ? p + encodeURIComponent(url) : url;
+  };
+
+  function setStatus(msg, err){
+    const s = $("status"); s.textContent = msg || ""; s.className = err ? "err" : "";
+  }
+  const csv = v => v.split(",").map(x => x.trim()).filter(Boolean);
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const fmt = n => n >= 1000 ? (n/1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n ?? 0);
+
+  async function search(){
+    setStatus("Searching…");
+    $("go").disabled = true;
+    const exc = new Set([...csv($("exc").value), ...BLOCK_TAGS]);
+    const params = new URLSearchParams({
+      search: $("q").value.trim(),
+      first: String(PER_PAGE),
+      page: String(page),
+      sort: $("sort").value,
+      nsfw: "true",
+      nsfl: "false",
+      include_forks: "true",
+      venus: "false",
+      chub: "true",
+      excludetopics: [...exc].join(","),
+      topics: csv($("inc").value).join(","),
+    });
+    if ($("nsfwmode").value === "only") {
+      params.set("topics", [...csv($("inc").value), "NSFW"].join(","));
+    }
+    if ($("mintok").value) params.set("min_tokens", $("mintok").value);
+    if ($("maxtok").value) params.set("max_tokens", $("maxtok").value);
+    if ($("imgonly").checked) params.set("require_images", "true");
+    if ($("sort").value !== "random") params.set("asc", "false");
+    try {
+      const r = await fetch(proxify(`${API}/search?${params}`));
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const j = await r.json();
+      const nodes = (j.data && j.data.nodes) || [];
+      lastCount = nodes.length;
+      const safe = nodes.filter(n => !isBlocked(n));
+      const hidden = nodes.length - safe.length;
+      render(safe);
+      const total = j.data && j.data.count;
+      setStatus(`${safe.length} cards on page ${page}` + (total ? ` · ~${total.toLocaleString()} matches` : "") + (hidden ? ` · ${hidden} hidden by safety filter` : ""));
+      $("pager").style.display = "flex";
+      $("prev").disabled = page <= 1;
+      $("next").disabled = lastCount < PER_PAGE;
+    } catch (e) {
+      setStatus("Search failed: " + e.message + ". If this is a CORS/network block, put a CORS proxy prefix under More options.", true);
+    } finally {
+      $("go").disabled = false;
+    }
+  }
+
+  function render(nodes){
+    const box = $("results");
+    box.innerHTML = "";
+    cache.clear();
+    nodes.forEach(n => {
+      cache.set(n.fullPath, n);
+      const author = (n.fullPath || "").split("/")[0];
+      const tags = (n.topics || []).slice(0, 10).map(t => `<span data-tag="${esc(t)}">${esc(t)}</span>`).join("");
+      const el = document.createElement("div");
+      el.className = "card";
+      el.innerHTML = `
+        <img loading="lazy" src="${esc(n.avatar_url || n.max_res_url || "")}" alt="">
+        <div class="body">
+          <div class="name">${esc(n.name)}</div>
+          <div class="by">by ${esc(author)}</div>
+          <div class="tag">${esc(n.tagline || "")}</div>
+          <div class="tags">${tags}</div>
+          <div class="meta">${fmt(n.nTokens)} tokens · ★ ${fmt(n.starCount)} · 💬 ${fmt(n.nChats)}</div>
+          <div class="acts">
+            <button data-act="dl" data-path="${esc(n.fullPath)}">Download JSON</button>
+            <button class="sec" data-act="copy" data-path="${esc(n.fullPath)}">Copy</button>
+            <button class="sec" data-act="more" data-path="${esc(n.fullPath)}">Info</button>
+          </div>
+          <div class="desc"></div>
+        </div>`;
+      box.appendChild(el);
+    });
+    window.scrollTo({top: $("form").offsetTop + $("form").offsetHeight, behavior: "smooth"});
+  }
+
+  // ---- fetching a card ----
+  async function fetchRawNode(fullPath){
+    const r = await fetch(proxify(`${API}/api/characters/${fullPath}?full=true`));
+    if (!r.ok) throw new Error("detail HTTP " + r.status);
+    const j = await r.json();
+    return j.node || j;
+  }
+
+  function buildV2(node){
+    const d = node.definition || {};
+    const alt = Array.isArray(d.alternate_greetings) ? d.alternate_greetings : [];
+    return {
+      spec: "chara_card_v2",
+      spec_version: "2.0",
+      data: {
+        name: d.name || node.name || "",
+        description: d.description || d.personality || "",
+        personality: d.tavern_personality || "",
+        scenario: d.scenario || "",
+        first_mes: d.first_message || "",
+        mes_example: d.example_dialogs || "",
+        creator_notes: node.description || "",
+        system_prompt: d.system_prompt || "",
+        post_history_instructions: d.post_history_instructions || "",
+        alternate_greetings: alt,
+        character_book: d.embedded_lorebook || undefined,
+        tags: node.topics || [],
+        creator: (node.fullPath || "").split("/")[0],
+        character_version: "main",
+        extensions: { chub: { full_path: node.fullPath, id: node.id } }
+      }
+    };
+  }
+
+  async function tryOfficialJson(fullPath){
+    // Chub's own export endpoint; JSON formats return a text body.
+    for (const base of [API, GW]) {
+      try {
+        const r = await fetch(proxify(`${base}/api/characters/download`), {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({format: "card_spec_v2", fullPath, version: "main"})
+        });
+        if (!r.ok) continue;
+        const txt = await r.text();
+        const j = JSON.parse(txt);
+        if (j && (j.spec || j.data || j.name)) return j;
+      } catch (_) { /* try next */ }
+    }
+    return null;
+  }
+
+  async function getCard(fullPath){
+    if ($("format").value === "raw") {
+      const node = await fetchRawNode(fullPath);
+      return node.definition ? node : node;
+    }
+    const official = await tryOfficialJson(fullPath);
+    if (official) return official;
+    const node = await fetchRawNode(fullPath);
+    if (!node.definition) throw new Error("card has no definition (may be private or gated)");
+    return buildV2(node);
+  }
+
+  const safeName = s => (s || "card").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "_") || "card";
+
+  async function handle(act, path, btn){
+    const n = cache.get(path);
+    if (act === "more") {
+      const d = btn.closest(".body").querySelector(".desc");
+      if (d.style.display === "block") { d.style.display = "none"; return; }
+      d.textContent = (n && n.description) || "No description.";
+      d.style.display = "block";
+      return;
+    }
+    const old = btn.textContent; btn.disabled = true; btn.textContent = "…";
+    try {
+      const card = await getCard(path);
+      const json = JSON.stringify(card, null, 2);
+      if (act === "copy") {
+        await navigator.clipboard.writeText(json);
+        btn.textContent = "Copied ✓";
+      } else {
+        const fname = safeName(n && n.name) + ".json";
+        const file = new File([json], fname, {type: "application/json"});
+        if (navigator.canShare && navigator.canShare({files: [file]}) && /iPhone|iPad/i.test(navigator.userAgent)) {
+          try { await navigator.share({files: [file]}); btn.textContent = "Saved ✓"; }
+          catch (e) { if (e.name !== "AbortError") throw e; btn.textContent = old; }
+        } else {
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(file); a.download = fname;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+          btn.textContent = "Saved ✓";
+        }
+      }
+    } catch (e) {
+      btn.textContent = "Failed";
+      setStatus("Download failed for " + path + ": " + e.message, true);
+    } finally {
+      btn.disabled = false;
+      setTimeout(() => btn.textContent = old, 2000);
+    }
+  }
+
+  $("form").addEventListener("submit", e => { e.preventDefault(); page = 1; search(); });
+  $("prev").addEventListener("click", () => { if (page > 1) { page--; search(); } });
+  $("next").addEventListener("click", () => { page++; search(); });
+  $("results").addEventListener("click", e => {
+    const b = e.target.closest("button[data-act]");
+    if (b) return handle(b.dataset.act, b.dataset.path, b);
+    const t = e.target.closest("[data-tag]");
+    if (t) {
+      const cur = csv($("inc").value);
+      if (!cur.includes(t.dataset.tag)) cur.push(t.dataset.tag);
+      $("inc").value = cur.join(", ");
+      page = 1; search();
+    }
+  });
+  // remember the proxy between visits
+  try { $("proxy").value = localStorage.getItem("cf_proxy") || ""; } catch (_) {}
+  $("proxy").addEventListener("change", () => { try { localStorage.setItem("cf_proxy", $("proxy").value); } catch (_) {} });
+
+  search();
+})();
+</script>
+</body>
+</html>
